@@ -47,3 +47,6 @@ font.ttf:
 idle.mp3:
     CC0, created by Brandon Morris
     https://opengameart.org/content/loading-screen-loop
+
+Modifications (configurable background image, scaling and debug toggle,
+background.jpg placeholder) added on top of the original package.
