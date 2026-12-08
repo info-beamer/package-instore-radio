@@ -1,10 +1,10 @@
 {
-    "name": "In-store Radio with Image",
+    "name": "In-store Radio with Images",
     "author": "Gridstorm",
-    "desc": "In-store Radio streaming with local fallback, scheduling and a configurable background image",
+    "desc": "In-store Radio streaming with local fallback, scheduling, multiple rotating stations and an image slideshow",
     "repository": "https://github.com/gridstorm/instore-radio-with-images",
     "platforms": ["pi/epoch-1", "pi-4"],
-    "version": "beta1",
+    "version": "beta2",
     "lifecycle": "beta",
     "runtime": {
         "outside_sources": true

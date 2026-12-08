@@ -13,14 +13,7 @@
         "type": "section",
         "name": "streamsettings",
         "doc_link": true,
-        "intro": "The player will normally play a stream. Supported streams formats include mp3 and aac streams. If no stream is given, the setup will always play the fallback playlist."
-    }, {
-        "title": "Stream Source",
-        "ui_width": 9,
-        "name": "stream",
-        "type": "string",
-        "placeholder": "Url of your stream. Leave empty if you always want to play the local fallback below.",
-        "default": ""
+        "intro": "Add one or more radio stations. Supported stream formats include mp3 and aac streams. Stations play in list order. 'Play for' sets how many minutes a station plays before the next one takes over; 0 means no time limit (the rotation stays on that station). If a station stops working or goes silent, the next station is tried before the local fallback playlist is used. If no station is given, the setup will always play the fallback playlist."
     }, {
         "title": "Stream Buffer",
         "ui_width": 3,
@@ -34,6 +27,33 @@
             [90, "90 seconds"]
         ],
         "default": 10
+    }, {
+        "title": "Stations",
+        "name": "stations",
+        "type": "list",
+        "itemname": "Station",
+        "items": [{
+            "title": "Name",
+            "ui_width": 3,
+            "name": "name",
+            "type": "string",
+            "placeholder": "e.g. 93.3 The Bus",
+            "default": ""
+        }, {
+            "title": "Stream URL",
+            "ui_width": 6,
+            "name": "url",
+            "type": "string",
+            "placeholder": "https://... (mp3/aac stream or m3u playlist)",
+            "default": ""
+        }, {
+            "title": "Play for (minutes)",
+            "ui_width": 3,
+            "name": "minutes",
+            "type": "integer",
+            "hint": "0 = no time limit",
+            "default": 0
+        }]
     },
 
     {
@@ -220,14 +240,36 @@
         "title": "Display",
         "type": "section",
         "name": "displaysettings",
-        "intro": "Choose the image shown on screen while the radio plays. Upload a new image as an asset and select it here to change it."
+        "intro": "Add the images shown on screen while the radio plays. They are shown in list order, each for its own number of seconds, and the list repeats. With one image it simply stays on screen. If the list is empty, a placeholder image is shown."
     }, {
-        "title": "Background image",
-        "ui_width": 6,
-        "name": "background",
-        "type": "resource",
-        "valid": ["image"],
-        "default": "background.jpg"
+        "title": "Images",
+        "name": "images",
+        "type": "list",
+        "itemname": "Image",
+        "items": [{
+            "title": "Image",
+            "ui_width": 8,
+            "name": "image",
+            "type": "resource",
+            "valid": ["image"],
+            "default": "background.jpg"
+        }, {
+            "title": "Display time (seconds)",
+            "ui_width": 4,
+            "name": "duration",
+            "type": "integer",
+            "default": 10
+        }]
+    }, {
+        "title": "Transition",
+        "ui_width": 3,
+        "name": "transition",
+        "type": "select",
+        "options": [
+            ["fade", "Crossfade (1 second)"],
+            ["cut", "Instant cut"]
+        ],
+        "default": "fade"
     }, {
         "title": "Image scaling",
         "ui_width": 3,
@@ -240,7 +282,7 @@
         "default": "fit"
     }, {
         "title": "Show status/debug screen",
-        "ui_width": 3,
+        "ui_width": 6,
         "name": "show_debug",
         "type": "boolean",
         "hint": "Shows the original coloured status screen with stream details instead of the image. Useful for troubleshooting.",

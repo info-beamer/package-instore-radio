@@ -55,8 +55,9 @@ local dbg = dbg_writer()
 
 -------------------------------------------------------------------------------------
 
-local function StreamPlayer(url, buffer)
+local function StreamPlayer(url, buffer, label)
     local stream
+    local closing = false
     local handle
     local volume = 0
     local volume_target = 0
@@ -151,7 +152,7 @@ local function StreamPlayer(url, buffer)
     end
 
     local function debug()
-        dbg.write("Stream")
+        dbg.write("Stream: %s", label or url)
         if not stream then
             dbg.write(" last error: %s", last_error)
             dbg.write(" next open: %f", next_open - sys.now())
@@ -175,10 +176,9 @@ local function StreamPlayer(url, buffer)
     end
 
     local function tick()
-        if not stream and sys.now() > next_open then
+        if not stream and not closing and sys.now() > next_open then
             open()
         end
-        debug()
         if not stream then
             return
         end
@@ -211,8 +211,21 @@ local function StreamPlayer(url, buffer)
         return worked_once
     end
 
+    local function close()
+        -- Fade out and never reopen
+        closing = true
+        set_volume(0)
+    end
+
+    local function is_closed()
+        return not stream
+    end
+
     return {
         tick = tick;
+        debug = debug;
+        close = close;
+        is_closed = is_closed;
         on = on;
         off = off;
         set_volume = set_volume;
@@ -292,25 +305,278 @@ end
 
 -------------------------------------------------------------------------------------
 
-local CreateStream = (function()
-    local stream
-    local last_url
-    local last_buffer
+-- Plays a list of stations. Each station can have an optional play time in
+-- minutes, after which the next station in the list takes over. The next
+-- station is buffered before its turn so the switch is a short crossfade.
+-- If a station stops working or goes silent, the next station is tried
+-- first. Only when every station has failed does the local fallback
+-- playlist take over for longer than a few seconds.
+--
+-- It offers the same functions as a single StreamPlayer, so the fallback,
+-- overlay and volume code works with it unchanged.
+local function StationRotator()
+    local START_TIMEOUT = 25  -- seconds (on top of the buffer) for a station to start
+    local FADE_OUT = 3        -- seconds an old station keeps fading out
 
-    return function(new_url, new_buffer)
-        if new_url == last_url and new_buffer == last_buffer then
-            return stream
-        end
-        log("setting new stream url %s", new_url)
-        last_url = new_url
-        last_buffer = new_buffer
-        if stream then
-            stream.terminate()
-        end
-        stream = StreamPlayer(new_url, new_buffer)
-        return stream
+    local stations = {}       -- {name, url, minutes}
+    local buffer = 10
+    local signature
+    local current             -- station playing (or trying to play)
+    local pending             -- next station, buffering before its turn
+    local outgoing = {}       -- old stations fading out
+    local switch_at           -- time of the next scheduled switch, or nil
+    local failures = 0        -- stations that failed in a row
+    local had_success = false
+    local volume_target = 0
+
+    local function next_idx(idx)
+        return idx % #stations + 1
     end
-end)()
+
+    local function start(idx)
+        local station = stations[idx]
+        log("preparing station %d: %s", idx, station.name)
+        return {
+            idx = idx,
+            station = station,
+            player = StreamPlayer(station.url, buffer, station.name),
+            since = sys.now(),
+            ok = false,
+        }
+    end
+
+    local function retire(entry)
+        if entry then
+            entry.player.close()
+            outgoing[#outgoing+1] = {
+                player = entry.player,
+                remove_at = sys.now() + FADE_OUT,
+            }
+        end
+    end
+
+    local function play_time(entry)
+        local minutes = entry.station.minutes
+        if #stations > 1 and minutes > 0 then
+            return minutes * 60
+        end
+    end
+
+    local function become_current(entry)
+        retire(current)
+        current = entry
+        switch_at = nil -- set once the new station is actually playing
+    end
+
+    local function advance(reason)
+        failures = failures + 1
+        log("station %s: %s, trying next station", current.station.name, reason)
+        local entry = pending
+        pending = nil
+        if not entry then
+            entry = start(next_idx(current.idx))
+        end
+        become_current(entry)
+    end
+
+    local function set_stations(list, new_buffer)
+        new_buffer = new_buffer or 10
+        local new = {}
+        for _, item in ipairs(list or {}) do
+            local url = (item.url or ""):match("^%s*(.-)%s*$")
+            if url ~= "" then
+                local name = (item.name or ""):match("^%s*(.-)%s*$")
+                new[#new+1] = {
+                    name = name ~= "" and name or url,
+                    url = url,
+                    minutes = math.max(0, tonumber(item.minutes) or 0),
+                }
+            end
+        end
+
+        local parts = {tostring(new_buffer)}
+        for _, station in ipairs(new) do
+            parts[#parts+1] = station.name .. "|" .. station.url .. "|" .. station.minutes
+        end
+        local new_signature = table.concat(parts, "\n")
+        if new_signature == signature then
+            return false
+        end
+        signature = new_signature
+        log("station list updated: %d station(s)", #new)
+
+        -- Keep the station that is playing if it is still in the list
+        local keep_idx
+        if current and new_buffer == buffer then
+            for idx, station in ipairs(new) do
+                if station.url == current.station.url then
+                    keep_idx = idx
+                    break
+                end
+            end
+        end
+
+        if pending then
+            pending.player.terminate()
+            pending = nil
+        end
+        stations = new
+        buffer = new_buffer
+        failures = 0
+
+        if keep_idx then
+            current.idx = keep_idx
+            current.station = stations[keep_idx]
+            if current.ok then
+                local seconds = play_time(current)
+                switch_at = seconds and sys.now() + seconds or nil
+            end
+        else
+            retire(current)
+            current = nil
+            switch_at = nil
+            if #stations > 0 then
+                current = start(1)
+            end
+        end
+        return true
+    end
+
+    local function debug()
+        dbg.write("Stations: %d configured", #stations)
+        if current then
+            dbg.write(" now: %s", current.station.name)
+            if switch_at then
+                dbg.write(" next switch in: %ds", math.floor(math.max(0, switch_at - sys.now())))
+            elseif current.ok then
+                dbg.write(" next switch: never")
+            end
+            if #stations > 1 then
+                dbg.write(" next station: %s", stations[next_idx(current.idx)].name)
+            end
+        end
+        dbg.write(" failed in a row: %d", failures)
+        dbg.space()
+        if current then
+            current.player.debug()
+        end
+        if pending then
+            pending.player.debug()
+        end
+    end
+
+    local function tick()
+        local now = sys.now()
+        debug()
+
+        -- Let old stations fade out, then dispose them
+        for idx = #outgoing, 1, -1 do
+            local old = outgoing[idx]
+            old.player.tick()
+            if old.player.is_closed() or now > old.remove_at then
+                old.player.terminate()
+                table.remove(outgoing, idx)
+            end
+        end
+
+        if not current then
+            return
+        end
+
+        current.player.set_volume(volume_target)
+        current.player.tick()
+
+        if current.player.is_healthy() then
+            if not current.ok then
+                current.ok = true
+                failures = 0
+                had_success = true
+                local seconds = play_time(current)
+                switch_at = seconds and now + seconds or nil
+                log("now playing station %d: %s", current.idx, current.station.name)
+            end
+        elseif current.ok then
+            return advance("stream dropped")
+        elseif now > current.since + buffer + START_TIMEOUT then
+            return advance("cannot start stream")
+        end
+
+        -- Buffer the next station before its turn
+        if current.ok and switch_at and not pending and
+           now >= switch_at - (buffer + 15)
+        then
+            pending = start(next_idx(current.idx))
+        end
+
+        if pending then
+            pending.player.set_volume(0)
+            pending.player.tick()
+            if pending.player.is_healthy() then
+                if switch_at and now >= switch_at then
+                    log("switching to station %d: %s", pending.idx, pending.station.name)
+                    local entry = pending
+                    pending = nil
+                    become_current(entry)
+                end
+            elseif now > pending.since + buffer + START_TIMEOUT then
+                log("station %s did not start, skipping it", pending.station.name)
+                local failed_idx = pending.idx
+                pending.player.terminate()
+                pending = nil
+                local idx = next_idx(failed_idx)
+                if idx == current.idx then
+                    -- No other station works right now: stay and try again later
+                    switch_at = now + buffer + 60
+                else
+                    pending = start(idx)
+                end
+            end
+        end
+    end
+
+    local function skip_silent()
+        -- Called when the silence detector fires. With more than one
+        -- station, move on to the next one before using the fallback.
+        if #stations > 1 and current and current.ok then
+            advance("silence detected")
+        end
+    end
+
+    local function set_volume(volume)
+        volume_target = volume
+        if current then
+            current.player.set_volume(volume)
+        end
+    end
+
+    local function is_healthy()
+        return current ~= nil and current.player.is_healthy()
+    end
+
+    local function has_worked_once()
+        -- The fallback code uses this to decide between a short (5 second)
+        -- and a long fallback. Use the long one when there is nothing left
+        -- to try.
+        if #stations == 0 or failures >= #stations then
+            return true
+        end
+        if #stations == 1 then
+            return had_success
+        end
+        return false
+    end
+
+    return {
+        tick = tick;
+        set_stations = set_stations;
+        skip_silent = skip_silent;
+        set_volume = set_volume;
+        on = function() set_volume(1) end;
+        off = function() set_volume(0) end;
+        is_healthy = is_healthy;
+        has_worked_once = has_worked_once;
+    }
+end
 
 local function Fallback()
     local pos = 0
@@ -370,6 +636,15 @@ local function Fallback()
         force_fallback_until = sys.now() + for_seconds
     end
 
+    local function end_automatic()
+        -- Ends an automatic fallback early, but leaves a fallback that
+        -- was forced from the control page alone.
+        if is_active() and force_fallback_until - sys.now() < 100000000 then
+            log("ending automatic fallback")
+            force_fallback_until = sys.now()
+        end
+    end
+
     local function check_if_needed(stream, silence_detector)
         -- Already in fallback? No change. Wait until the
         -- fallback expires.
@@ -410,6 +685,7 @@ local function Fallback()
         tick = tick;
         check_if_needed = check_if_needed;
         activate = activate;
+        end_automatic = end_automatic;
         set_playlist = set_playlist;
         set_min_fallback = set_min_fallback;
         is_active = is_active;
@@ -624,79 +900,229 @@ end
 
 -------------------------------------------------------------------------------------
 
-local stream
+local stream = StationRotator()
 local fallback = Fallback()
 local overlay = Overlay()
 local silence_detector = SilenceDetector()
 
 -------------------------------------------------------------------------------------
--- Background image (configurable from the info-beamer dashboard)
+-- Image slideshow (configurable from the info-beamer dashboard)
+--
+-- Every image in the list has its own display time in seconds. Only the image
+-- on screen and the next one are kept in memory. The next image is loaded a
+-- few seconds before it is due, so the screen never goes blank. Images that
+-- fail to load are skipped.
 
-local function Background()
-    local image, next_image
-    local current_asset
+local function Slideshow()
+    local FADE_TIME = 1      -- seconds for the crossfade transition
+    local PRELOAD_TIME = 3   -- start loading the next image this early
+    local LOAD_TIMEOUT = 20  -- give up on an image that takes longer to load
+    local RETRY_DELAY = 2    -- wait before loading again after a failure
+
+    local items = {}         -- {asset_name, filename, duration}
+    local signature
+    local current            -- image on screen
+    local upcoming           -- image being loaded
+    local previous           -- image fading out
+    local switch_at = 0
+    local retry_at = 0
+    local load_idx           -- forces the index of the next image to load
     local scaling = "fit"
+    local transition = "fade"
 
-    local function set(asset, new_scaling)
-        scaling = new_scaling or "fit"
-        if not asset or asset.asset_name == current_asset then
-            return
+    local function dispose(entry)
+        if entry then
+            entry.image:dispose()
         end
-        log("loading background image %s", asset.filename or asset.asset_name)
-        current_asset = asset.asset_name
-        if next_image then
-            next_image:dispose()
-        end
-        next_image = resource.load_image(asset.asset_name)
     end
 
-    local function tick()
-        -- Keep showing the old image until the new one is fully loaded
-        if next_image then
-            local state = next_image:state()
-            if state == "loaded" then
-                if image then
-                    image:dispose()
+    local function next_idx(idx)
+        return idx % #items + 1
+    end
+
+    local function load(idx)
+        local item = items[idx]
+        log("loading image %d: %s", idx, item.filename)
+        return {
+            idx = idx,
+            asset_name = item.asset_name,
+            filename = item.filename,
+            image = resource.load_image(item.asset_name),
+            since = sys.now(),
+        }
+    end
+
+    local function needs_switch()
+        -- Rotate if there is more than one image, or if the image on screen
+        -- was removed from the list.
+        return #items > 1 or current.idx == 0
+    end
+
+    local function set(new_items, new_scaling, new_transition)
+        scaling = new_scaling or "fit"
+        transition = new_transition or "fade"
+
+        local list = {}
+        for _, item in ipairs(new_items or {}) do
+            if item.image and item.image.asset_name then
+                list[#list+1] = {
+                    asset_name = item.image.asset_name,
+                    filename = item.image.filename or item.image.asset_name,
+                    duration = math.max(1, tonumber(item.duration) or 10),
+                }
+            end
+        end
+        if #list == 0 then
+            -- Nothing configured: show the placeholder included in the package
+            list[1] = {
+                asset_name = "background.jpg",
+                filename = "background.jpg",
+                duration = 10,
+            }
+        end
+
+        local parts = {}
+        for _, item in ipairs(list) do
+            parts[#parts+1] = item.asset_name .. "@" .. item.duration
+        end
+        local new_signature = table.concat(parts, "|")
+        if new_signature == signature then
+            return
+        end
+        signature = new_signature
+        items = list
+        log("slideshow updated: %d image(s)", #items)
+
+        dispose(upcoming)
+        upcoming = nil
+        load_idx = nil
+        retry_at = 0
+
+        if current then
+            -- Keep the image on screen if it is still in the list,
+            -- otherwise replace it as soon as the first new image is loaded.
+            current.idx = 0
+            for idx, item in ipairs(items) do
+                if item.asset_name == current.asset_name then
+                    current.idx = idx
+                    break
                 end
-                image = next_image
-                next_image = nil
-            elseif state == "error" then
-                log("cannot load background image")
-                next_image:dispose()
-                next_image = nil
+            end
+            if current.idx > 0 then
+                switch_at = sys.now() + items[current.idx].duration
+            else
+                switch_at = sys.now()
             end
         end
     end
 
-    local function draw()
-        if not image then
+    local function tick()
+        local now = sys.now()
+
+        if previous and (transition ~= "fade" or now > previous.fade_start + FADE_TIME) then
+            dispose(previous)
+            previous = nil
+        end
+
+        -- Start loading the next image
+        if not upcoming and now >= retry_at then
+            if not current then
+                upcoming = load(load_idx or 1)
+                load_idx = nil
+            elseif needs_switch() and now >= switch_at - PRELOAD_TIME then
+                upcoming = load(load_idx or next_idx(current.idx))
+                load_idx = nil
+            end
+        end
+
+        if not upcoming then
             return
         end
-        if scaling == "stretch" then
-            image:draw(0, 0, WIDTH, HEIGHT)
-        else
-            util.draw_correct(image, 0, 0, WIDTH, HEIGHT)
+
+        local state = upcoming.image:state()
+        if state == "loaded" then
+            if not current or now >= switch_at then
+                if current then
+                    if transition == "fade" then
+                        dispose(previous)
+                        previous = current
+                        previous.fade_start = now
+                    else
+                        dispose(current)
+                    end
+                end
+                current = upcoming
+                upcoming = nil
+                switch_at = now + items[current.idx].duration
+            end
+        elseif state == "error" or now > upcoming.since + LOAD_TIMEOUT then
+            log("cannot load image %s, skipping it", upcoming.filename)
+            local failed_idx = upcoming.idx
+            dispose(upcoming)
+            upcoming = nil
+            retry_at = now + RETRY_DELAY
+            load_idx = next_idx(failed_idx)
+            if current and load_idx == current.idx then
+                -- Every other image failed: keep the current one for now
+                load_idx = nil
+                switch_at = now + items[current.idx].duration
+            end
         end
+    end
+
+    local function draw_image(image, alpha)
+        if scaling == "stretch" then
+            image:draw(0, 0, WIDTH, HEIGHT, alpha)
+        else
+            util.draw_correct(image, 0, 0, WIDTH, HEIGHT, alpha)
+        end
+    end
+
+    local function draw()
+        if previous then
+            draw_image(previous.image, 1)
+            if current then
+                local progress = math.min(1, (sys.now() - previous.fade_start) / FADE_TIME)
+                draw_image(current.image, progress)
+            end
+        elseif current then
+            draw_image(current.image, 1)
+        end
+    end
+
+    local function debug()
+        dbg.write("Slideshow")
+        dbg.write(" images: %d", #items)
+        if current then
+            dbg.write(" showing: %s", current.filename)
+            if needs_switch() then
+                dbg.write(" next in: %ds", math.floor(math.max(0, switch_at - sys.now())))
+            end
+        end
+        dbg.space()
     end
 
     return {
         set = set;
         tick = tick;
         draw = draw;
+        debug = debug;
     }
 end
 
-local background = Background()
+local background = Slideshow()
 
 util.json_watch("config.json", function(config)
     base_volume = config.base_volume
-    stream = CreateStream(config.stream, config.buffer)
+    if stream.set_stations(config.stations, config.buffer) then
+        fallback.end_automatic()
+    end
     fallback.set_playlist(config.playlist)
     fallback.set_min_fallback(config.min_fallback)
     overlay.set_overlays(config.overlays)
     silence_detector.set_threshold(config.silence_threshold)
     show_debug = config.show_debug
-    background.set(config.background, config.scaling)
+    background.set(config.images, config.scaling, config.transition)
     node.gc()
 end)
 
@@ -723,6 +1149,10 @@ util.data_mapper{
 
 function node.render()
     dbg.reset()
+
+    if not fallback.is_active() and silence_detector.is_silent() then
+        stream.skip_silent()
+    end
 
     fallback.check_if_needed(stream, silence_detector)
 
@@ -763,6 +1193,7 @@ function node.render()
     end
 
     silence_detector.debug()
+    background.debug()
     if show_debug then
         silence_detector.graph()
     end

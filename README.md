@@ -1,4 +1,4 @@
-[![Import](https://cdn.infobeamer.com/s/img/import.png)](https://info-beamer.com/use?url=https://github.com/info-beamer/package-instore-radio)
+[![Import](https://cdn.infobeamer.com/s/img/import.png)](https://info-beamer.com/use?url=https://github.com/gridstorm/instore-radio-with-images)
 
 # Girdstorm Customized - An In-Store Radio Player for the Raspberry Pi
 
@@ -22,10 +22,12 @@ audio quality.
 
 ## Supported features
 
- * Play an audio stream non-stop
+ * Play one or more audio streams non-stop, rotating between stations on a timer
+ * If a station fails or goes silent, automatically try the next station
  * Optional local fallback files in case of internet problems
  * Automatically detect silence in stream and trigger fallback
  * Overlay additional audio files at scheduled intervals
+ * Show a slideshow of images on screen, each with its own display time
 
 ## Setting up the info-beamer device
 
@@ -54,8 +56,17 @@ This currently requires manual configuration adjustments. Shutdown your Pi, take
 
 ### Stream settings
 
-* Stream source: Specify an http/https stream of MP3 or AAC content. You can also point to M3U playlists. Consult with
-[support](https://info-beamer.com/contact) if you already have a stream producer and need help with integration.
+* Stations: Add one or more stations. Each station has:
+  * Name: Shown on the status/debug screen and in the device log.
+  * Stream URL: An http/https stream of MP3 or AAC content. You can also point to M3U playlists.
+  * Play for (minutes): How long the station plays before the next station in the list takes over. Use 0 for no
+  time limit. A station with no time limit plays until it fails, so the rotation stays on it.
+
+  Stations play in list order and the list repeats. The next station starts buffering shortly before its turn, so
+  switching is a short crossfade. If a station stops working or goes silent, the next station is tried right away and
+  the local fallback playlist fills the gap while it buffers. Only if every station fails does the fallback play for
+  the full "Fallback switching" time. Timers start counting when a station starts playing, so after a reboot or a
+  configuration change the rotation starts over.
 * Stream buffer: Allows you to specify how many seconds of buffer will be filled before playback starts. A longer buffer
 might take a while to fill but better helps with brief network outages.
 
@@ -91,6 +102,18 @@ same slot. If you have multiple overlays playing at xx:30, each will be triggere
 configuration. The combination option allows you to specify how they will each behave in regards to all other overlays
 triggered.
 
+## Display
+
+* Images: Add one or more images, each with its own display time in seconds. Images are shown in list order and the
+list repeats. With a single image it simply stays on screen. If the list is empty, a placeholder image is shown.
+To change what's on screen, upload new images as assets and update the list; the device switches without
+interrupting the audio. JPEGs of up to 1920x1080 are recommended, as very large images load slowly on older Pis.
+* Image scaling: "Fit" keeps the aspect ratio (black bars if needed), "Stretch" fills the whole screen.
+* Transition: A one-second crossfade or an instant cut between images.
+* Show status/debug screen: Shows a coloured status screen with details about the stations, fallback, overlays,
+slideshow and silence detector instead of the images. Green means a station is playing, red means the fallback is
+playing, yellow means an overlay is playing.
+
 ## General settings
 
 * Timezone: Allows you to specify the timezone used for scheduling overlays
@@ -99,6 +122,13 @@ volume control settings of your playback system to adjust the volume. If that's 
 with this setting.
 
 # Changelog
+
+## Version beta2
+
+* Multiple stations with an optional play time in minutes, rotating in list order
+* A failed or silent station now switches to the next station before using the fallback playlist
+* Image slideshow with a display time in seconds per image, plus crossfade or cut transitions
+* The old single "Stream source" setting is replaced by the station list. Re-enter your stream URL after updating.
 
 ## Version beta1
 
