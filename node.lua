@@ -22,11 +22,16 @@ local function log(fmt, ...)
     print(string.format("[PLAYER] "..fmt, ...))
 end
 
+local show_debug = false
+
 local function dbg_writer()
     local y = 5
     local x = 5
 
     local function write(fmt, ...)
+        if not show_debug then
+            return
+        end
         font:write(x, y, string.format(fmt, ...), 32, 1,1,1,1)
         y = y + 32
     end
@@ -624,6 +629,65 @@ local fallback = Fallback()
 local overlay = Overlay()
 local silence_detector = SilenceDetector()
 
+-------------------------------------------------------------------------------------
+-- Background image (configurable from the info-beamer dashboard)
+
+local function Background()
+    local image, next_image
+    local current_asset
+    local scaling = "fit"
+
+    local function set(asset, new_scaling)
+        scaling = new_scaling or "fit"
+        if not asset or asset.asset_name == current_asset then
+            return
+        end
+        log("loading background image %s", asset.filename or asset.asset_name)
+        current_asset = asset.asset_name
+        if next_image then
+            next_image:dispose()
+        end
+        next_image = resource.load_image(asset.asset_name)
+    end
+
+    local function tick()
+        -- Keep showing the old image until the new one is fully loaded
+        if next_image then
+            local state = next_image:state()
+            if state == "loaded" then
+                if image then
+                    image:dispose()
+                end
+                image = next_image
+                next_image = nil
+            elseif state == "error" then
+                log("cannot load background image")
+                next_image:dispose()
+                next_image = nil
+            end
+        end
+    end
+
+    local function draw()
+        if not image then
+            return
+        end
+        if scaling == "stretch" then
+            image:draw(0, 0, WIDTH, HEIGHT)
+        else
+            util.draw_correct(image, 0, 0, WIDTH, HEIGHT)
+        end
+    end
+
+    return {
+        set = set;
+        tick = tick;
+        draw = draw;
+    }
+end
+
+local background = Background()
+
 util.json_watch("config.json", function(config)
     base_volume = config.base_volume
     stream = CreateStream(config.stream, config.buffer)
@@ -631,6 +695,8 @@ util.json_watch("config.json", function(config)
     fallback.set_min_fallback(config.min_fallback)
     overlay.set_overlays(config.overlays)
     silence_detector.set_threshold(config.silence_threshold)
+    show_debug = config.show_debug
+    background.set(config.background, config.scaling)
     node.gc()
 end)
 
@@ -660,14 +726,21 @@ function node.render()
 
     fallback.check_if_needed(stream, silence_detector)
 
-    local l = sys.audio.loudness()
+    background.tick()
 
-    if overlay.is_playing() then
-        gl.clear(l, l, 0, 1)
-    elseif fallback.is_active() then
-        gl.clear(l, 0, 0, 1)
+    if show_debug then
+        -- Original status screen: colour shows what is playing
+        local l = sys.audio.loudness()
+        if overlay.is_playing() then
+            gl.clear(l, l, 0, 1)
+        elseif fallback.is_active() then
+            gl.clear(l, 0, 0, 1)
+        else
+            gl.clear(0, l, 0, 1)
+        end
     else
-        gl.clear(0, l, 0, 1)
+        gl.clear(0, 0, 0, 1)
+        background.draw()
     end
 
     stream.tick()
@@ -690,5 +763,7 @@ function node.render()
     end
 
     silence_detector.debug()
-    silence_detector.graph()
+    if show_debug then
+        silence_detector.graph()
+    end
 end

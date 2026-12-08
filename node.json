@@ -217,6 +217,37 @@
     }, 
     
     {
+        "title": "Display",
+        "type": "section",
+        "name": "displaysettings",
+        "intro": "Choose the image shown on screen while the radio plays. Upload a new image as an asset and select it here to change it."
+    }, {
+        "title": "Background image",
+        "ui_width": 6,
+        "name": "background",
+        "type": "resource",
+        "valid": ["image"],
+        "default": "background.jpg"
+    }, {
+        "title": "Image scaling",
+        "ui_width": 3,
+        "name": "scaling",
+        "type": "select",
+        "options": [
+            ["fit", "Fit (keep aspect ratio)"],
+            ["stretch", "Stretch to full screen"]
+        ],
+        "default": "fit"
+    }, {
+        "title": "Show status/debug screen",
+        "ui_width": 3,
+        "name": "show_debug",
+        "type": "boolean",
+        "hint": "Shows the original coloured status screen with stream details instead of the image. Useful for troubleshooting.",
+        "default": false
+    },
+
+    {
         "title": "General settings",
         "type": "section",
         "name": "generalsettings",
