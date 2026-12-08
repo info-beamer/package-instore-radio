@@ -1,6 +1,6 @@
 [![Import](https://cdn.infobeamer.com/s/img/import.png)](https://info-beamer.com/use?url=https://github.com/info-beamer/package-instore-radio)
 
-# An In-Store Radio Player for the Raspberry Pi
+# Girdstorm Customized - An In-Store Radio Player for the Raspberry Pi
 
 This package allows you to turn your info-beamer powered
 Raspberry Pi into an In-Store Radio Player. Stream audio
