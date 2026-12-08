@@ -1,8 +1,8 @@
 {
     "name": "In-store Radio with Image",
-    "author": "Florian Wesch <fw@info-beamer.com>",
+    "author": "Gridstorm",
     "desc": "In-store Radio streaming with local fallback, scheduling and a configurable background image",
-    "repository": "https://github.com/info-beamer/package-instore-radio",
+    "repository": "https://github.com/gridstorm/instore-radio-with-images",
     "platforms": ["pi/epoch-1", "pi-4"],
     "version": "beta1",
     "lifecycle": "beta",
